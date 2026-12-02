@@ -1124,3 +1124,49 @@ async function assertBusy(t, serverNode, clientNode, accept = () => false) {
   t.is(serverNode.rawStreams.size, 0, 'server opened no raw stream')
   t.is(server._holepunches[0].puncher, null, 'server started no holepuncher')
 }
+
+test('createServer + connect - sockets expose the direct path', async function (t) {
+  const { bootstrap } = await swarm(t)
+
+  for (const { name, local, client, server } of [
+    // Loopback nodes deterministically take the same-LAN shortcut.
+    { name: 'same LAN', local: true, client: ['lan'], server: ['inbound'] },
+    { name: 'holepunch', local: false, client: ['holepunch'], server: ['holepunch', 'inbound'] }
+  ]) {
+    const a = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+    const b = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+
+    await a.fullyBootstrapped()
+    await b.fullyBootstrapped()
+
+    let resolveServerSocket = null
+    const serverSocketOpened = new Promise((resolve) => {
+      resolveServerSocket = resolve
+    })
+    const s = a.createServer({ shareLocalAddress: local }, function (socket) {
+      socket.on('data', (data) => socket.write(data))
+      socket.on('end', () => socket.end())
+      resolveServerSocket(socket)
+    })
+    await s.listen()
+
+    const socket = b.connect(s.publicKey, { localConnection: local })
+    await once(socket, 'open')
+    socket.write('hello')
+    await once(socket, 'data')
+    const serverSocket = await serverSocketOpened
+
+    t.ok(client.includes(socket.directPath), name + ': client path ' + socket.directPath)
+    t.ok(
+      server.includes(serverSocket.directPath),
+      name + ': server path ' + serverSocket.directPath
+    )
+    t.is(socket.relayed, null, name + ': client is not relayed')
+    t.is(serverSocket.relayed, null, name + ': server is not relayed')
+
+    await endAndCloseSocket(socket)
+    await s.close()
+    await a.destroy()
+    await b.destroy()
+  }
+})

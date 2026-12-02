@@ -200,6 +200,21 @@ The public key of the remote peer.
 
 The public key of the local socket.
 
+#### `socket.relayed`
+
+`null`, or `{ publicKey, adopted }` while the connection is carried by a blind relay (`relayThrough`). `publicKey` is the relay's key; `adopted` is `true` when the relay was taken from the remote peer's handshake rather than chosen locally. It returns to `null` once direct traffic confirms an upgrade to a direct path. Also set on sockets emitted by `server.on('connection')`.
+
+#### `socket.directPath`
+
+How this side reached the direct path, or `null` while the connection only goes through a relay:
+
+- `'open'`: this side sent to an address the remote advertised as reachable.
+- `'lan'`: this side used the same-LAN shortcut to the remote's local address.
+- `'holepunch'`: this side's holepuncher connected.
+- `'inbound'`: the remote's traffic arrived first; whether it punched is not known here.
+
+Each side reports its own view, so the two ends of one connection can differ. When a relayed connection upgrades, `directPath` is set as the upgrade starts and `relayed` clears when it is confirmed. Also set on sockets emitted by `server.on('connection')`.
+
 ## Additional peer discovery
 
 #### `const stream = node.lookup(topic, [options])`

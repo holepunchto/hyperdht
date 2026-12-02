@@ -694,6 +694,18 @@ test('relay connection upgrades to direct connection', async function (t) {
     clientSocket.write(Buffer.from('before upgrade'))
     t.alike((await beforeUpgrade)[0], Buffer.from('before upgrade'), 'relay path carries data')
 
+    t.alike(
+      serverSocket.relayed,
+      { publicKey: relayTransportServer.publicKey, adopted: false },
+      'server socket reports its relay'
+    )
+    t.alike(
+      clientSocket.relayed,
+      { publicKey: relayTransportServer.publicKey, adopted: true },
+      'client socket reports the adopted relay'
+    )
+    t.is(clientSocket.directPath, null, 'client has no direct path yet')
+
     const clientUpgraded = once(clientSocket.rawStream, 'remote-changed')
     const serverUpgraded = once(serverSocket.rawStream, 'remote-changed')
     const relaySocketsClosed = relaySockets.map(closed)
@@ -764,6 +776,19 @@ test('relay connection upgrades to direct connection', async function (t) {
       clientSocket.write(Buffer.from('after upgrade'))
       t.alike((await afterUpgrade)[0], Buffer.from('after upgrade'), 'direct path carries data')
     }
+
+    // relayed clears once direct traffic confirms the upgrade, which the data
+    // exchanged after the upgrade guarantees.
+    t.is(serverSocket.relayed, null, 'server socket is no longer relayed')
+    t.is(clientSocket.relayed, null, 'client socket is no longer relayed')
+    t.ok(
+      ['holepunch', 'inbound'].includes(clientSocket.directPath),
+      'client reports the direct path it moved to'
+    )
+    t.ok(
+      ['holepunch', 'inbound'].includes(serverSocket.directPath),
+      'server reports the direct path it moved to'
+    )
 
     await endAndCloseSocket(clientSocket)
     if (!serverSocket.destroyed) await once(serverSocket, 'close')
@@ -1404,4 +1429,67 @@ test('non-punching probes do not extend the relay recovery deadline', async func
   now = failedAt + server.relayRecoveryWait
   await server._onpeerholepunch(probe, req)
   t.ok(hs.rawStream.destroyed, 'request completion cleans up at the original deadline')
+})
+
+test('relayed sockets expose the relay and whether it was adopted', async function (t) {
+  const { bootstrap } = await swarm(t)
+
+  const a = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+  const b = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+  const c = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+  t.teardown(() => Promise.all([a.destroy(), b.destroy(), c.destroy()]))
+
+  const relay = new RelayServer({
+    createStream(opts) {
+      return a.createRawStream({ ...opts, framed: true })
+    }
+  })
+
+  t.teardown(() => relay.close())
+
+  const aServer = a.createServer(function (socket) {
+    const session = relay.accept(socket, { id: socket.remotePublicKey })
+    session.on('error', (err) => t.comment(err.message))
+  })
+
+  await aServer.listen()
+
+  let resolveServerSocket = null
+  const serverSocketOpened = new Promise((resolve) => {
+    resolveServerSocket = resolve
+  })
+
+  // The server picks the relay and never punches or shares a LAN address,
+  // so the connection stays relayed.
+  const bServer = b.createServer(
+    { holepunch: false, shareLocalAddress: false, relayThrough: aServer.publicKey },
+    function (socket) {
+      socket.on('data', (data) => socket.write(data))
+      socket.on('end', () => socket.end())
+      resolveServerSocket(socket)
+    }
+  )
+
+  await bServer.listen()
+
+  const bSocket = c.connect(bServer.publicKey)
+  await once(bSocket, 'open')
+  bSocket.write('hello')
+  await once(bSocket, 'data')
+  const serverSocket = await serverSocketOpened
+
+  t.alike(
+    serverSocket.relayed,
+    { publicKey: aServer.publicKey, adopted: false },
+    'server uses its own relay'
+  )
+  t.alike(
+    bSocket.relayed,
+    { publicKey: aServer.publicKey, adopted: true },
+    'client adopted the relay from the server'
+  )
+  t.is(serverSocket.directPath, null, 'server has no direct path')
+  t.is(bSocket.directPath, null, 'client has no direct path')
+
+  await endAndCloseSocket(bSocket)
 })
