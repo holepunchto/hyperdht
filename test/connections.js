@@ -352,6 +352,52 @@ test('createServer + connect - pending LAN survives incomplete NAT analysis', as
   await endAndCloseSocket(socket)
 })
 
+test('LAN shortcut pings the client private address from the main socket', async function (t) {
+  const { bootstrap } = await swarm(t)
+
+  const serverNode = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+  const clientNode = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+
+  await serverNode.fullyBootstrapped()
+  await clientNode.fullyBootstrapped()
+
+  const server = serverNode.createServer(function (socket) {
+    socket.on('error', () => {})
+    socket.end()
+  })
+
+  await server.listen()
+
+  const clientPrivate = {
+    host: '127.0.0.1',
+    port: clientNode.io.serverSocket.address().port
+  }
+
+  const pings = []
+  const send = serverNode.socket.send
+  serverNode.socket.send = function (buf, port, host) {
+    if (buf && buf.byteLength === 1 && buf[0] === 0) pings.push({ port, host })
+    return send.apply(this, arguments)
+  }
+
+  const socket = clientNode.connect(server.publicKey, { fastOpen: false })
+  socket.on('error', () => {})
+
+  const opened = once(socket, 'open').catch(() => null)
+  const deadline = new Promise((resolve) => setTimeout(resolve, 4000))
+  await Promise.race([opened, deadline])
+
+  t.ok(
+    pings.some((p) => p.host === clientPrivate.host && p.port === clientPrivate.port),
+    'main socket pinged the client private address'
+  )
+
+  socket.destroy()
+  await server.close()
+  await serverNode.destroy()
+  await clientNode.destroy()
+})
+
 test('server choosing to abort holepunch', async function (t) {
   const [boot] = await swarm(t)
 
