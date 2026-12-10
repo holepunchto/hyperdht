@@ -361,6 +361,52 @@ test('relay connections through node, server side', async function (t) {
   await c.destroy()
 })
 
+test('a closed relay-only connection is not kept on the handshake record', async function (t) {
+  const { bootstrap } = await swarm(t)
+
+  const a = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+  const b = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+  const c = createDHT({ bootstrap, quickFirewall: false, ephemeral: true })
+  t.teardown(() => Promise.all([a.destroy(), b.destroy(), c.destroy()]))
+
+  const relay = new RelayServer({
+    createStream(opts) {
+      return a.createRawStream({ ...opts, framed: true })
+    }
+  })
+  t.teardown(() => relay.close())
+
+  const aServer = a.createServer(function (socket) {
+    const session = relay.accept(socket, { id: socket.remotePublicKey })
+    session.on('error', (err) => t.comment(err.message))
+  })
+  await aServer.listen()
+
+  const bServer = b.createServer({
+    relayThrough: aServer.publicKey,
+    shareLocalAddress: false,
+    holepunch: () => false
+  })
+  await bServer.listen()
+
+  const connection = once(bServer, 'connection')
+  const cSocket = c.connect(bServer.publicKey, { fastOpen: false, localConnection: false })
+
+  const [bSocket] = await connection
+  const rawStream = bSocket.rawStream
+  const rawClosed = once(rawStream, 'close')
+
+  const [hs] = bServer._holepunches
+  t.is(hs.rawStream, rawStream, 'kept while the connection is open')
+
+  bSocket.resume().end()
+  cSocket.resume().end()
+  await rawClosed
+
+  t.is(bServer._holepunches[0], hs, 'the handshake is kept to answer retransmits')
+  t.is(hs.rawStream, null, 'the closed stream is not')
+})
+
 test('relay connections through node, server side, client aborts hole punch', async function (t) {
   const { bootstrap } = await swarm(t)
 
