@@ -219,6 +219,32 @@ test('server suspend does not retry unannounces', async function (t) {
   for (const fn of restore) fn()
 })
 
+test('server close does not retry unannounces', async function (t) {
+  const [a, ...nodes] = await swarm(t)
+  const server = await a.createServer().listen()
+
+  const restore = nodes.map(dropUnannounces)
+
+  const started = Date.now()
+  await server.close()
+  t.ok(Date.now() - started < 2500, 'did not retry')
+
+  for (const fn of restore) fn()
+})
+
+test('server close does not wait for relay pings', async function (t) {
+  const [a] = await swarm(t)
+  const server = await a.createServer().listen()
+
+  // the network goes away, then the next background ping round (~3s) times out
+  for (const socket of [a.io.clientSocket, a.io.serverSocket]) socket.trySend = () => {}
+  await new Promise((resolve) => setTimeout(resolve, 3500))
+
+  const started = Date.now()
+  await server.close()
+  t.ok(Date.now() - started < 2500, 'did not wait for pings')
+})
+
 test('forced unannounce does not retry', async function (t) {
   const [a, ...nodes] = await swarm(t)
   const keyPair = DHT.keyPair()
@@ -300,6 +326,9 @@ test('announcer prefers lower rtt among close-enough replies', async function (t
       t.is(req.command, COMMANDS.ANNOUNCE)
       announced.push(to.port)
       return Promise.resolve({ error: 0 })
+    },
+    session() {
+      return this
     }
   }
   const announcer = new Announcer(dht, keyPair, target, {
