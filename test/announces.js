@@ -508,6 +508,35 @@ test('announce with lookup and clear', async function (t) {
   for (const data of fromAnnounce) t.alike(data.peers[0].publicKey, keyPair.publicKey)
 })
 
+test('announce skips nodes that reply to the lookup with no token', async function (t) {
+  const testnet = await swarm(t, 5)
+  replyLookupsWithoutToken(testnet.nodes[4])
+
+  const node = testnet.createNode()
+  await node.fullyBootstrapped()
+
+  const tokens = []
+  const signAnnounce = (target, token, id, ann, keyPair) => {
+    tokens.push(token)
+    return Persistent.signAnnounce(target, token, id, ann, keyPair)
+  }
+
+  const target = DHT.hash(Buffer.from('testing reply with no token...'))
+  await node.announce(target, DHT.keyPair(), [], { signAnnounce }).finished()
+
+  t.ok(tokens.length > 0, 'announced to the other nodes')
+  t.absent(tokens.includes(null), 'never signs an announce with no token')
+})
+
+function replyLookupsWithoutToken(node) {
+  const onrequest = node.onrequest
+  node.onrequest = function (req) {
+    if (req.command !== COMMANDS.LOOKUP) return onrequest.call(this, req)
+    req.reply(null, { token: false })
+    return true
+  }
+}
+
 function dropUnannounces(node) {
   const onrequest = node.onrequest
   node.onrequest = function (req) {
