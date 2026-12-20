@@ -510,7 +510,7 @@ test('announce with lookup and clear', async function (t) {
 
 test('announce skips nodes that reply to the lookup with no token', async function (t) {
   const testnet = await swarm(t, 5)
-  replyLookupsWithoutToken(testnet.nodes[4])
+  const tokenless = replyLookupsWithoutToken(testnet.nodes[4])
 
   const node = testnet.createNode()
   await node.fullyBootstrapped()
@@ -524,17 +524,73 @@ test('announce skips nodes that reply to the lookup with no token', async functi
   const target = DHT.hash(Buffer.from('testing reply with no token...'))
   await node.announce(target, DHT.keyPair(), [], { signAnnounce }).finished()
 
+  t.ok(tokenless.lookups > 0, 'the node with no token was asked')
   t.ok(tokens.length > 0, 'announced to the other nodes')
-  t.absent(tokens.includes(null), 'never signs an announce with no token')
+  t.ok(tokens.every(b4a.isBuffer), 'never signs an announce with no token')
+})
+
+test('announce rejects when no node replies to the lookup with a token', async function (t) {
+  const testnet = await swarm(t, 5)
+  for (const node of testnet.nodes) replyLookupsWithoutToken(node)
+
+  const node = testnet.createNode()
+  await node.fullyBootstrapped()
+
+  const target = DHT.hash(Buffer.from('testing no tokens at all...'))
+  await t.exception(node.announce(target, DHT.keyPair(), []).finished(), /No token/)
+})
+
+test('announcer skips replies with no token', async function (t) {
+  const keyPair = DHT.keyPair()
+  const target = DHT.hash(Buffer.from('announcer-skips-tokenless'))
+  const replies = [null, b4a.alloc(32, 1), b4a.alloc(32, 2)].map((token, i) => {
+    return {
+      token,
+      rtt: i,
+      from: { id: b4a.alloc(32, i + 1), host: '127.0.0.1', port: 10000 + i },
+      to: { host: '127.0.0.1', port: 20000 + i }
+    }
+  })
+  const tokens = []
+  const announced = []
+  const dht = {
+    firewalled: true,
+    destroyed: false,
+    findPeer() {
+      return {
+        closestReplies: replies,
+        closestNodes: replies.map((reply) => reply.from),
+        finished: () => Promise.resolve()
+      }
+    },
+    request(req, to) {
+      announced.push(to.port)
+      return Promise.resolve({ error: 0 })
+    }
+  }
+  const announcer = new Announcer(dht, keyPair, target, {
+    signAnnounce(target, token) {
+      tokens.push(token)
+      return b4a.alloc(64)
+    }
+  })
+
+  await announcer._update()
+
+  t.alike(announced, [10001, 10002], 'announced only to replies with a token')
+  t.ok(tokens.every(b4a.isBuffer), 'never signs an announce with no token')
 })
 
 function replyLookupsWithoutToken(node) {
+  const tokenless = { lookups: 0 }
   const onrequest = node.onrequest
   node.onrequest = function (req) {
     if (req.command !== COMMANDS.LOOKUP) return onrequest.call(this, req)
+    tokenless.lookups++
     req.reply(null, { token: false })
     return true
   }
+  return tokenless
 }
 
 function dropUnannounces(node) {

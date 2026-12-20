@@ -263,7 +263,7 @@ class HyperDHT extends DHT {
     return opts.clear ? this.lookupAndUnannounce(target, keyPair, opts) : this.lookup(target, opts)
 
     async function commit(reply, dht) {
-      if (!reply.from.id || !reply.token) return null
+      if (!reply.token) throw new Error('No token received for closest node')
 
       // if the node had no peers for us in the lookup, ask for them again in the announce reply
       // (unless explicitly disabled) in case some arrived in between
