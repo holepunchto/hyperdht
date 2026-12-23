@@ -232,6 +232,16 @@ function closed(stream) {
   return new Promise((resolve) => stream.once('close', resolve))
 }
 
+async function echo(socket, time) {
+  const started = Date.now()
+
+  while (Date.now() - started < time) {
+    const data = once(socket, 'data')
+    socket.write('echo')
+    await data
+  }
+}
+
 function handshakeCleared(server, hs) {
   const clear = server._clear
 
@@ -774,6 +784,75 @@ test('relay connection upgrades to direct connection', async function (t) {
   }
 })
 
+test('relay stays open until what got lost on it has arrived', async function (t) {
+  const { clientSocket, serverSocket, relaySockets, resumePunching } =
+    await createRelayedConnection(t)
+  const { rawStream } = clientSocket
+
+  // The client switches first, so the server still sends this through the relay
+  const changeRemote = rawStream.changeRemote
+  rawStream.changeRemote = function (...args) {
+    for (let i = 0; i < 10; i++) serverSocket.write(b4a.alloc(1000))
+    return changeRemote.apply(this, args)
+  }
+
+  // Three packets arrive, and the client reads them a bit later. The others get lost at first
+  const firewall = rawStream._firewall
+  let packets = 0
+  let outage = 0
+  rawStream._firewall = function (...args) {
+    packets++
+    if (packets === 1) {
+      rawStream.pause()
+      setTimeout(() => rawStream.resume(), 100)
+    }
+    if (packets === 4) outage = Date.now() + 500
+    return Date.now() < outage || firewall.apply(this, args)
+  }
+
+  let missing = 10000
+  const arrived = new Promise((resolve) => {
+    clientSocket.on('data', (data) => {
+      missing -= data.byteLength
+      if (missing === 0) resolve()
+    })
+  })
+  const relaySocketsClosed = Promise.all(relaySockets.map(closed))
+  resumePunching()
+
+  await arrived
+  t.pass('everything arrived')
+
+  await relaySocketsClosed
+  t.pass('relay is closed after that')
+
+  await endAndCloseSocket(clientSocket)
+})
+
+test('relay closes if the confirmation of the peer gets lost', async function (t) {
+  const { clientSocket, serverSocket, relaySockets, resumePunching } =
+    await createRelayedConnection(t)
+
+  // Check every 100 ms instead of every 30 s
+  const { setInterval } = global
+  global.setInterval = (fn, ms, ...args) => setInterval(fn, ms === 30000 ? 100 : ms, ...args)
+  t.teardown(() => {
+    global.setInterval = setInterval
+  })
+
+  serverSocket.rawStream.trySend = () => {}
+
+  const upgraded = once(clientSocket.rawStream, 'remote-changed')
+  const relaySocketsClosed = Promise.all(relaySockets.map(closed))
+  resumePunching()
+  await upgraded
+  await echo(clientSocket, 50)
+  await relaySocketsClosed
+  t.pass('relay is closed')
+
+  await endAndCloseSocket(clientSocket)
+})
+
 test('relayed connection still upgrades when the client pauses between rounds', async function (t) {
   const { bootstrap } = await swarm(t)
 
@@ -1063,6 +1142,35 @@ async function createRelayFixture(t, { acceptClient = true } = {}) {
   await relayServer.listen()
 
   return { serverNode, clientNode, relayServer }
+}
+
+async function createRelayedConnection(t) {
+  const { serverNode, clientNode, relayServer } = await createRelayFixture(t)
+  const resumePunching = pausePunching(t, [serverNode, clientNode])
+
+  const relaySockets = []
+  relayServer.on('connection', (socket) => relaySockets.push(socket))
+
+  const server = serverNode.createServer(
+    { relayThrough: relayServer.publicKey, shareLocalAddress: false },
+    function (socket) {
+      socket.on('data', (data) => socket.write(data))
+      socket.on('end', () => socket.end())
+    }
+  )
+  await server.listen()
+
+  const connection = once(server, 'connection')
+  const clientSocket = clientNode.connect(server.publicKey, {
+    fastOpen: false,
+    localConnection: false
+  })
+  const [[serverSocket]] = await Promise.all([connection, once(clientSocket, 'open')])
+
+  // The relay drops the first packet of one side. Let that arrive and the window grow again
+  await echo(clientSocket, 50)
+
+  return { clientSocket, serverSocket, relaySockets, resumePunching }
 }
 
 async function createParkedRelayFixture(t, { acceptClient = true, relayRecoveryWait = 100 } = {}) {
