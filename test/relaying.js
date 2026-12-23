@@ -1338,6 +1338,49 @@ test('relay failure after pairing immediately tears down a handshake without a p
   socket.destroy()
 })
 
+test('client destroy while relay pairing is pending closes the relay socket', async function (t) {
+  const { serverNode, clientNode, relayServer } = await createRelayFixture(t, {
+    acceptClient: false
+  })
+  pausePunching(t, [serverNode, clientNode])
+
+  const server = serverNode.createServer({
+    relayThrough: relayServer.publicKey,
+    shareLocalAddress: false
+  })
+  await server.listen()
+
+  const socket = clientNode.connect(server.publicKey, { fastOpen: false, localConnection: false })
+  await waitFor(() => clientNode.rawStreams.size === 2) // its own and the relay socket's
+
+  socket.destroy()
+  await waitFor(() => clientNode.rawStreams.size === 0)
+  t.pass('client closed its relay socket')
+})
+
+test('relayed connection ended by the server closes without a reset', async function (t) {
+  const { serverNode, clientNode, relayServer } = await createRelayFixture(t)
+  pausePunching(t, [serverNode, clientNode])
+
+  const server = serverNode.createServer({
+    relayThrough: relayServer.publicKey,
+    shareLocalAddress: false
+  })
+  await server.listen()
+
+  const socket = clientNode.connect(server.publicKey, { fastOpen: false, localConnection: false })
+  socket.on('end', () => socket.end(b4a.alloc(65536)))
+
+  const [serverSocket] = await once(server, 'connection')
+  let received = 0
+  serverSocket.on('data', (data) => (received += data.byteLength))
+  serverSocket.on('error', (err) => t.fail(err.code))
+  serverSocket.end()
+
+  await closed(serverSocket)
+  t.is(received, 65536)
+})
+
 test('non-punching probes do not extend the relay recovery deadline', async function (t) {
   const Server = require('../lib/server')
   const { ERROR, FIREWALL } = require('../lib/constants')
