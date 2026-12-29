@@ -1,4 +1,5 @@
 const test = require('brittle')
+const { once } = require('events')
 const { swarm } = require('./helpers')
 
 test('connection pool, client side', async function (t) {
@@ -26,7 +27,7 @@ test('connection pool, client side', async function (t) {
 
   t.is(socket, b.connect(server.publicKey, { pool }))
 
-  await open
+  await Promise.all([open, once(server, 'connection')])
 
   await server.close()
 })
@@ -62,7 +63,7 @@ test('connection pool, server side', async function (t) {
       tError1.pass('1st stream errors when 2nd socket opens')
     })
 
-  await tOpen1
+  await Promise.all([tOpen1, once(server, 'connection')])
 
   const socket2 = b.connect(server.publicKey)
   socket2
@@ -107,7 +108,7 @@ test('connection pool, client and server side', async function (t) {
     })
     .end()
 
-  await open
+  await Promise.all([open, once(server, 'connection')])
 
   await server.close()
 })
