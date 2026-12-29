@@ -158,14 +158,14 @@ class HyperDHT extends DHT {
       }
 
       const sock = this.udx.createSocket()
+      socks.push(sock)
+
       try {
         sock.bind(0, host)
       } catch {
         this._validatedLocalAddresses.set(host, Promise.resolve(false))
         continue
       }
-
-      socks.push(sock)
 
       // semi terrible heuristic until we proper fix local connections by racing them to the remote...
       const promise = new Promise((resolve) => {
