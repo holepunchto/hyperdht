@@ -1110,6 +1110,22 @@ test('firewall returning true drops the handshake without calling accept', async
   t.is(err.code, 'PEER_CONNECTION_FAILED')
 })
 
+test('open server uses the address of the first packet', async function (t) {
+  const [a, b] = await swarm(t, 2)
+
+  const server = a.createServer((socket) => {
+    t.is(socket.rawStream.remotePort, b.address().port)
+    socket.end()
+  })
+  const onpeerhandshake = server._onpeerhandshake.bind(server)
+  // Not the port the client connects from
+  server._onpeerhandshake = ({ noise }, req) =>
+    onpeerhandshake({ noise, peerAddress: { host: '127.0.0.1', port: 1 } }, req)
+  await server.listen()
+
+  await endAndCloseSocket(b.connect(server.publicKey))
+})
+
 async function assertBusy(t, serverNode, clientNode, accept = () => false) {
   const server = serverNode.createServer({ accept }, () => {
     t.fail('server should not connect')

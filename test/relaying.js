@@ -5,6 +5,7 @@ const RelayServer = require('blind-relay').Server
 const NoiseSecretStream = require('@hyperswarm/secret-stream')
 const Holepuncher = require('../lib/holepuncher')
 const { swarm, createDHT, endAndCloseSocket } = require('./helpers')
+const DHT = require('../')
 
 test('relay connections through node, client side', async function (t) {
   const { bootstrap } = await swarm(t)
@@ -1027,6 +1028,21 @@ test.skip('server does not support connection relaying', async function (t) {
   await a.destroy()
   await b.destroy()
   await c.destroy()
+})
+
+test('open server does not use a relay', async function (t) {
+  const { clientNode, relayServer } = await createRelayFixture(t)
+  const openNode = relayServer.dht
+
+  const relayThrough = () => t.fail('server asked for a relay')
+  const server = openNode.createServer({ relayThrough }, (socket) => socket.end())
+  await server.listen(DHT.keyPair())
+
+  const socket = clientNode.connect(server.publicKey, { relayThrough: relayServer.publicKey })
+  await once(socket, 'open')
+  t.is(openNode.stats.relaying.attempts, 0)
+
+  await endAndCloseSocket(socket)
 })
 
 async function createRelayFixture(t, { acceptClient = true } = {}) {
